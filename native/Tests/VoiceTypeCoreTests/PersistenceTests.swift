@@ -285,6 +285,25 @@ struct SettingsFileTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["settings.json"])
     }
 
+    /// A settings.json broken by hand (a trailing comma) reads as empty, as in Python. The next
+    /// save still writes over it, but must keep a copy first, or the word list is gone for good.
+    @Test func savingOverABrokenFileKeepsACopyOfIt() throws {
+        let dir = try temporaryDirectory("settings-broken")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("settings.json")
+        let broken = Data(#"{"vocabulary": ["Convex", "Threadbear"], "audio_recording_enabled": true,}"#.utf8)
+        try broken.write(to: url)
+        var settings = SettingsFile.load(from: url)
+        #expect(!settings.audioRecordingEnabled)
+        settings.set("microphone_name", .string(""))
+        try settings.save()
+        try settings.save()
+        let copies = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("settings.json.broken") }
+        #expect(copies.count == 1, "saving over a settings.json that didn't parse threw away its word list")
+        for copy in copies { #expect(try Data(contentsOf: dir.appendingPathComponent(copy)) == broken) }
+        #expect(SettingsFile.load(from: url).microphoneName == "")
+    }
+
     @Test func missingKeysGetPythonsDefaults() {
         let settings = SettingsFile(url: URL(fileURLWithPath: "/nonexistent"), json: .object([]))
         #expect(settings.microphoneName == "Yeti Stereo Microphone")

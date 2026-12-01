@@ -10,6 +10,9 @@ import Foundation
 public struct SettingsFile: Sendable {
     public var url: URL
     public private(set) var json: JSONValue
+    /// What was in a settings.json that didn't parse (one broken by hand, say). `save` keeps a
+    /// copy of it beside the file before writing over it, so its word list can be got back.
+    public private(set) var unparsedData: Data?
 
     public static let nativeKey = "native"
 
@@ -23,9 +26,12 @@ public struct SettingsFile: Sendable {
 
     /// A missing or unreadable file reads as empty, as in Python, which logs and carries on.
     public static func load(from url: URL = VoiceTypePaths.settingsFile) -> SettingsFile {
-        let json = (try? Data(contentsOf: url)).flatMap { try? OrderedJSONParser.parse($0) }
+        let data = try? Data(contentsOf: url)
+        let json = data.flatMap { try? OrderedJSONParser.parse($0) }
         if case .object? = json { return SettingsFile(url: url, json: json!) }
-        return SettingsFile(url: url, json: .object([]))
+        var file = SettingsFile(url: url, json: .object([]))
+        if let data, !data.isEmpty { file.unparsedData = data }
+        return file
     }
 
     public var dictation: VoiceTypeSettings { VoiceTypeSettings.parse(json) }
@@ -140,6 +146,10 @@ public struct SettingsFile: Sendable {
 
     public func save(pid: Int32 = getpid()) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let unparsedData, (try? Data(contentsOf: url)) == unparsedData {
+            let copy = URL(fileURLWithPath: "\(url.path).broken-\(Int(Date().timeIntervalSince1970))")
+            try unparsedData.write(to: copy, options: .withoutOverwriting)
+        }
         let temporary = "\(url.path).\(pid).tmp"
         let fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }

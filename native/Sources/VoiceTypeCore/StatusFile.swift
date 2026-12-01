@@ -174,9 +174,10 @@ public final class LogFile: @unchecked Sendable {
     public func log(_ message: String) {
         let line = Data((Self.timestamp(Date()) + "  " + message + "\n").utf8)
         queue.async { [self] in
-            handle?.write(line)
+            // The throwing writes: the old `write(_:)` raises an exception on a full disk, which kills the app.
+            try? handle?.write(contentsOf: line)
             size += line.count
-            if echo { FileHandle.standardError.write(line) }
+            if echo { try? FileHandle.standardError.write(contentsOf: line) }
             if size >= maxBytes {
                 try? handle?.close()
                 Self.rotate(url, maxBytes: maxBytes, keepLines: keepLines)
