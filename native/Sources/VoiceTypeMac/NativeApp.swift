@@ -58,6 +58,8 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
     private var waitingLogged = Set<String>()
     private var tapWarningLogged = false
     private let exiting = Atomic<Bool>(false)
+    /// Set by the first exit to start its last steps (see `claimExit`).
+    private let finishing = Atomic<Bool>(false)
     private var dictationStarted = false
     private var backoff: DispatchWorkItem?
     // On statusQueue: a state of the app's own when there's no controller (retrying or
@@ -470,6 +472,7 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
     }
 
     private func exitForRestart() {
+        claimExit()
         exiting.store(true, ordering: .relaxed)
         log("=== voice-type-native exiting with 75 so launchd restarts it ===")
         if !supervised {
@@ -485,6 +488,7 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
     }
 
     private func quitNow(_ why: String) -> Never {
+        claimExit()
         exiting.store(true, ordering: .relaxed)
         log(why)
         tap?.stop()
@@ -501,6 +505,13 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
         logFile.flush()
         fflush(nil)
         _exit(code)
+    }
+
+    /// Only the first exit runs its last steps. Another one racing it (macOS's quit and launchd's
+    /// SIGTERM, both at logout) waits here for the first to end the process. Nothing those steps
+    /// do needs the main thread, so it's safe for the one waiting to be on it.
+    private func claimExit() {
+        guard !finishing.exchange(true, ordering: .relaxed) else { while true { pause() } }
     }
 
     /// AppKit's own quit (Activity Monitor, AppleScript, logging out) would end in `exit()` too.
@@ -681,7 +692,11 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
             let before = settings.serialized
             change(&settings)
             if settings.serialized != before {
-                do { try settings.save() } catch { self.log("Settings save failed: \(error.localizedDescription)") }
+                do { try settings.save() } catch {
+                    // Nothing was saved, so don't hand the window lists that aren't in the file.
+                    self.log("Settings save failed: \(error.localizedDescription)")
+                    return
+                }
             }
             let saved = settings
             if let then { DispatchQueue.main.async { then(saved) } }
@@ -711,7 +726,11 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
             guard settings.microphoneName != name else { return }
             self.log("Input device switching to '\(name.isEmpty ? "System Default" : name)'...")
             settings.set("microphone_name", .string(name))
-            do { try settings.save() } catch { self.log("Settings save failed: \(error.localizedDescription)") }
+            do { try settings.save() } catch {
+                // The controller would only read the old choice back, after closing the microphone that works.
+                self.log("Settings save failed: \(error.localizedDescription)")
+                return
+            }
             self.onController { $0.microphoneSettingChanged() }
             self.publish(nil)
         }

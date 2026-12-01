@@ -176,7 +176,10 @@ public final class DictationController: @unchecked Sendable {
         self.settings = ports.loadSettings()
         self.settingsDate = settings.modificationDate
         self.lastWall = ports.wallClock()
-        if let problem = settings.loadProblem { ports.log("\(problem); using the default word list and corrections until it's fixed.") }
+        if let problem = settings.loadProblem {
+            ports.log("\(problem); using the default word list and corrections until it's fixed.")
+            reportedSettingsProblem = settings.modificationDate
+        }
         ports.recorder.onFirstAudio = { [weak self] in
             guard let self else { return }
             self.ports.queue.run { self.firstAudio() }
@@ -822,12 +825,19 @@ public final class DictationController: @unchecked Sendable {
     private func useSettings(_ file: SettingsFile) -> Bool {
         settingsDate = file.modificationDate
         if let problem = file.loadProblem {
-            ports.log("\(problem); keeping the word list and corrections from before until it's fixed.")
+            // Once per version of the file, not at every wake.
+            if reportedSettingsProblem != .some(file.modificationDate) {
+                ports.log("\(problem); keeping the word list and corrections from before until it's fixed.")
+                reportedSettingsProblem = file.modificationDate
+            }
             return false
         }
+        reportedSettingsProblem = nil
         settings = file
         return true
     }
+    /// The modification date of the broken settings.json last logged (nil inside when it had none).
+    private var reportedSettingsProblem: Date??
 
     private func publish() { ports.publish(snapshot) }
 }

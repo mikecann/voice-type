@@ -36,8 +36,8 @@ public struct SettingsFile: Sendable {
     public static func load(from url: URL = VoiceTypePaths.settingsFile) -> SettingsFile {
         let data: Data
         do { data = try Data(contentsOf: url) } catch {
-            let there = FileManager.default.fileExists(atPath: url.path)
-            return SettingsFile(url: url, json: .object([]), loadProblem: there ? "settings.json couldn't be read (\(error.localizedDescription))" : nil)
+            let missing = (error as? CocoaError)?.code == .fileReadNoSuchFile
+            return SettingsFile(url: url, json: .object([]), loadProblem: missing ? nil : "settings.json couldn't be read (\(error.localizedDescription))")
         }
         if let json = try? OrderedJSONParser.parse(data), case .object = json { return SettingsFile(url: url, json: json) }
         return SettingsFile(url: url, json: .object([]), loadProblem: data.isEmpty ? nil : "settings.json isn't valid JSON")
