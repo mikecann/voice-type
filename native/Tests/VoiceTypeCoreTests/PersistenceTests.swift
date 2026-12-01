@@ -317,6 +317,17 @@ struct SettingsFileTests {
         #expect(SettingsFile.load(from: url).vocabularyWords == ["Convex"])
     }
 
+    @Test func aSymlinkWithNoTargetIsNeverWrittenOver() throws {
+        let dir = try temporaryDirectory("settings-dangling")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("settings.json")
+        try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: dir.appendingPathComponent("gone/settings.json").path)
+        let settings = SettingsFile.load(from: url)
+        #expect(settings.loadProblem != nil)
+        #expect(throws: SettingsFile.UnreadableFile.self) { try settings.save() }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: url.path).hasSuffix("gone/settings.json"))
+    }
+
     @Test func aMissingOrEmptyFileIsFine() throws {
         let dir = try temporaryDirectory("settings-missing")
         defer { try? FileManager.default.removeItem(at: dir) }

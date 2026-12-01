@@ -36,7 +36,9 @@ public struct SettingsFile: Sendable {
     public static func load(from url: URL = VoiceTypePaths.settingsFile) -> SettingsFile {
         let data: Data
         do { data = try Data(contentsOf: url) } catch {
+            // A symlink whose target has gone reads as missing too, but writing would replace the link.
             let missing = (error as? CocoaError)?.code == .fileReadNoSuchFile
+                && (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) == nil
             return SettingsFile(url: url, json: .object([]), loadProblem: missing ? nil : "settings.json couldn't be read (\(error.localizedDescription))")
         }
         if let json = try? OrderedJSONParser.parse(data), case .object = json { return SettingsFile(url: url, json: json) }

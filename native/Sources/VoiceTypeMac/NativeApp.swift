@@ -723,14 +723,16 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
         housekeeping.async { [weak self] in
             guard let self else { return }
             var settings = SettingsFile.load()
-            guard settings.microphoneName != name else { return }
-            self.log("Input device switching to '\(name.isEmpty ? "System Default" : name)'...")
+            // A broken file reads as the defaults, so don't compare against it: say why nothing changed.
+            guard settings.loadProblem != nil || settings.microphoneName != name else { return }
             settings.set("microphone_name", .string(name))
             do { try settings.save() } catch {
                 // The controller would only read the old choice back, after closing the microphone that works.
                 self.log("Settings save failed: \(error.localizedDescription)")
+                self.publish(nil)
                 return
             }
+            self.log("Input device switching to '\(name.isEmpty ? "System Default" : name)'...")
             self.onController { $0.microphoneSettingChanged() }
             self.publish(nil)
         }
