@@ -25,6 +25,24 @@ struct DictationControllerStartupTests {
         #expect(h.watchdogs[0].timeout == 180)
     }
 
+    @Test func aBrokenSettingsFileKeepsTheCorrectionsFromBefore() throws {
+        let h = try ControllerHarness(settings: .object([("audio_recording_enabled", .bool(true)), ("corrections", .object([("kuda", .string("Kudu"))]))]))
+        let url = h.directory.appendingPathComponent("settings.json")
+        try Data("{}".utf8).write(to: url)
+        h.startAndBecomeReady()
+        h.dictate(ControllerHarness.speech(seconds: 1))
+        #expect(h.paster.pasted.map(\.text) == ["Port it to Kudu."])
+
+        // A hand edit leaves a stray comma, so the file is there but reads as empty.
+        h.settingsJSON = .object([])
+        h.settingsProblem = "settings.json isn't valid JSON"
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: url.path)
+        h.dictate(ControllerHarness.speech(seconds: 1))
+        #expect(h.paster.pasted.map(\.text) == ["Port it to Kudu.", "Port it to Kudu."],
+                "a broken settings.json dropped dictation to the default corrections")
+        #expect(h.logs.contains { $0.contains("isn't valid JSON") })
+    }
+
     @Test func waitsThirtySecondsForTheYetiThenUsesTheDefault() throws {
         let h = try ControllerHarness(devices: [InputDevice(id: 1, name: "MacBook Pro Microphone")])
         h.startAndBecomeReady()

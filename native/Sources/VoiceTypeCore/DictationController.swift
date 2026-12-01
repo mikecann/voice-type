@@ -176,6 +176,7 @@ public final class DictationController: @unchecked Sendable {
         self.settings = ports.loadSettings()
         self.settingsDate = settings.modificationDate
         self.lastWall = ports.wallClock()
+        if let problem = settings.loadProblem { ports.log("\(problem); using the default word list and corrections until it's fixed.") }
         ports.recorder.onFirstAudio = { [weak self] in
             guard let self else { return }
             self.ports.queue.run { self.firstAudio() }
@@ -248,8 +249,7 @@ public final class DictationController: @unchecked Sendable {
         micReady = false
         lastReadinessProgress = ports.now()
         warmUpPending = warmUp && modelReady
-        settings = ports.loadSettings()
-        settingsDate = settings.modificationDate
+        useSettings(ports.loadSettings())
         let preferred = settings.microphoneName
         message = MicrophoneReadiness.initialMessage(preferred: preferred)
         if noticeRevealed { ports.pill.showProcessing(message) }
@@ -810,10 +810,23 @@ public final class DictationController: @unchecked Sendable {
         guard settings.modificationDate != settingsDate else { return }
         let file = ports.loadSettings()
         let micChanged = file.microphoneName != settings.microphoneName
-        settings = file
-        settingsDate = file.modificationDate
+        guard useSettings(file) else { return }
         ports.log("settings.json changed; using the new word list and corrections.")
         if micChanged { pendingMicrophoneChange = true }
+    }
+
+    /// Takes settings.json as it is now, unless it's there but broken (a stray comma from a
+    /// hand edit, say): then dictation keeps the settings it had, rather than dropping to the
+    /// default word list and corrections, until the file is fixed.
+    @discardableResult
+    private func useSettings(_ file: SettingsFile) -> Bool {
+        settingsDate = file.modificationDate
+        if let problem = file.loadProblem {
+            ports.log("\(problem); keeping the word list and corrections from before until it's fixed.")
+            return false
+        }
+        settings = file
+        return true
     }
 
     private func publish() { ports.publish(snapshot) }

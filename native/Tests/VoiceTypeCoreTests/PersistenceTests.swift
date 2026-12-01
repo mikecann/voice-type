@@ -285,9 +285,9 @@ struct SettingsFileTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["settings.json"])
     }
 
-    /// A settings.json broken by hand (a trailing comma) reads as empty, as in Python. The next
-    /// save still writes over it, but must keep a copy first, or the word list is gone for good.
-    @Test func savingOverABrokenFileKeepsACopyOfIt() throws {
+    /// A settings.json broken by hand (a trailing comma) reads as empty, as in Python, but a
+    /// settings change mustn't write over it, or its word list and corrections are gone for good.
+    @Test func aBrokenFileIsNeverWrittenOver() throws {
         let dir = try temporaryDirectory("settings-broken")
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("settings.json")
@@ -295,12 +295,38 @@ struct SettingsFileTests {
         try broken.write(to: url)
         var settings = SettingsFile.load(from: url)
         #expect(!settings.audioRecordingEnabled)
+        #expect(settings.loadProblem != nil)
         settings.set("microphone_name", .string(""))
-        try settings.save()
-        try settings.save()
-        let copies = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("settings.json.broken") }
-        #expect(copies.count == 1, "saving over a settings.json that didn't parse threw away its word list")
-        for copy in copies { #expect(try Data(contentsOf: dir.appendingPathComponent(copy)) == broken) }
+        #expect(throws: SettingsFile.UnreadableFile.self) { try settings.save() }
+        #expect(try Data(contentsOf: url) == broken, "a settings change wrote over a settings.json that didn't parse")
+    }
+
+    @Test func anUnreadableFileIsNeverWrittenOver() throws {
+        let dir = try temporaryDirectory("settings-unreadable")
+        defer {
+            chmod(dir.appendingPathComponent("settings.json").path, 0o644)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let url = dir.appendingPathComponent("settings.json")
+        try Data(#"{"vocabulary": ["Convex"]}"#.utf8).write(to: url)
+        chmod(url.path, 0)
+        let settings = SettingsFile.load(from: url)
+        #expect(settings.loadProblem != nil)
+        #expect(throws: SettingsFile.UnreadableFile.self) { try settings.save() }
+        chmod(url.path, 0o644)
+        #expect(SettingsFile.load(from: url).vocabularyWords == ["Convex"])
+    }
+
+    @Test func aMissingOrEmptyFileIsFine() throws {
+        let dir = try temporaryDirectory("settings-missing")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("settings.json")
+        #expect(SettingsFile.load(from: url).loadProblem == nil)
+        try Data().write(to: url)
+        var empty = SettingsFile.load(from: url)
+        #expect(empty.loadProblem == nil)
+        empty.set("microphone_name", .string(""))
+        try empty.save()
         #expect(SettingsFile.load(from: url).microphoneName == "")
     }
 

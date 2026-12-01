@@ -10,28 +10,37 @@ import Foundation
 public struct SettingsFile: Sendable {
     public var url: URL
     public private(set) var json: JSONValue
-    /// What was in a settings.json that didn't parse (one broken by hand, say). `save` keeps a
-    /// copy of it beside the file before writing over it, so its word list can be got back.
-    public private(set) var unparsedData: Data?
+    /// Why settings.json couldn't be used, when it's there but won't read or parse (a stray
+    /// comma from a hand edit, say). It then reads as empty, as in Python, but `save` won't
+    /// write over it, so the word list and corrections in it aren't lost.
+    public private(set) var loadProblem: String?
 
     public static let nativeKey = "native"
+
+    public struct UnreadableFile: LocalizedError {
+        public let problem: String
+        public var errorDescription: String? { "\(problem), so it wasn't changed. Fix it by hand and try again." }
+    }
 
     /// What voice-type.py's _load_settings fills in for microphone_name.
     public static let defaultMicrophoneName = "Yeti Stereo Microphone"
 
-    public init(url: URL, json: JSONValue) {
+    public init(url: URL, json: JSONValue, loadProblem: String? = nil) {
         self.url = url
         self.json = json
+        self.loadProblem = loadProblem
     }
 
     /// A missing or unreadable file reads as empty, as in Python, which logs and carries on.
+    /// One that's there but can't be read or parsed also gets a `loadProblem`.
     public static func load(from url: URL = VoiceTypePaths.settingsFile) -> SettingsFile {
-        let data = try? Data(contentsOf: url)
-        let json = data.flatMap { try? OrderedJSONParser.parse($0) }
-        if case .object? = json { return SettingsFile(url: url, json: json!) }
-        var file = SettingsFile(url: url, json: .object([]))
-        if let data, !data.isEmpty { file.unparsedData = data }
-        return file
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch {
+            let there = FileManager.default.fileExists(atPath: url.path)
+            return SettingsFile(url: url, json: .object([]), loadProblem: there ? "settings.json couldn't be read (\(error.localizedDescription))" : nil)
+        }
+        if let json = try? OrderedJSONParser.parse(data), case .object = json { return SettingsFile(url: url, json: json) }
+        return SettingsFile(url: url, json: .object([]), loadProblem: data.isEmpty ? nil : "settings.json isn't valid JSON")
     }
 
     public var dictation: VoiceTypeSettings { VoiceTypeSettings.parse(json) }
@@ -145,11 +154,8 @@ public struct SettingsFile: Sendable {
     public var serialized: Data { Data(PythonJSON.dumps(json, indent: 2, ensureASCII: true).utf8) }
 
     public func save(pid: Int32 = getpid()) throws {
+        if let loadProblem { throw UnreadableFile(problem: loadProblem) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let unparsedData, (try? Data(contentsOf: url)) == unparsedData {
-            let copy = URL(fileURLWithPath: "\(url.path).broken-\(Int(Date().timeIntervalSince1970))")
-            try unparsedData.write(to: copy, options: .withoutOverwriting)
-        }
         let temporary = "\(url.path).\(pid).tmp"
         let fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }

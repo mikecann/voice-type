@@ -258,6 +258,8 @@ final class ControllerHarness: @unchecked Sendable {
     let archive: RecordingArchive
     let history: TranscriptionHistory
     var settingsJSON: JSONValue
+    /// Set to make settings.json read as there but broken (a stray comma from a hand edit).
+    var settingsProblem: String?
     private(set) var logs: [String] = []
     private(set) var restarts: [String] = []
     private(set) var snapshots: [ControllerSnapshot] = []
@@ -302,7 +304,9 @@ final class ControllerHarness: @unchecked Sendable {
         let ports = DictationController.Ports(
             recorder: recorder, transcriber: transcriber, readiness: readiness, pill: pill, finaliser: finaliser,
             frontmostApp: { [unowned self] in self.frontmost }, archive: archive,
-            loadSettings: { [unowned self] in SettingsFile(url: self.directory.appendingPathComponent("settings.json"), json: self.settingsJSON) },
+            loadSettings: { [unowned self] in
+                SettingsFile(url: self.directory.appendingPathComponent("settings.json"), json: self.settingsJSON, loadProblem: self.settingsProblem)
+            },
             log: log, restartProcess: { [unowned self] in self.restarts.append($0) },
             publish: { [unowned self] in self.snapshots.append($0) },
             now: { executor.now }, wallClock: { [unowned self] in self.wall },

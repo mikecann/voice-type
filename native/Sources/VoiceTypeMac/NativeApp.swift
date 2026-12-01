@@ -481,18 +481,31 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
             open.arguments = ["-n", "--env", "VOICE_TYPE_NATIVE_RELAUNCH=1", Bundle.main.bundlePath]
             try? open.run()
         }
-        writeFinalStatus("stopped")
-        logFile.flush()
-        exit(75)
+        finish(code: 75)
     }
 
     private func quitNow(_ why: String) -> Never {
         exiting.store(true, ordering: .relaxed)
         log(why)
         tap?.stop()
+        finish(code: 0)
+    }
+
+    /// The last step of every exit once running: the final status and the log, then `_exit`.
+    /// Plain `exit()` runs C++ static destructors, and whisper.cpp's Metal one asserts because
+    /// the model is never freed, so every exit died by SIGABRT and launchd (which restarts
+    /// anything but a clean exit) brought a Quit straight back. Nothing else is left to run:
+    /// the history and recordings are written before the app is idle.
+    private func finish(code: Int32) -> Never {
         writeFinalStatus("stopped")
         logFile.flush()
-        exit(0)
+        fflush(nil)
+        _exit(code)
+    }
+
+    /// AppKit's own quit (Activity Monitor, AppleScript, logging out) would end in `exit()` too.
+    public func applicationWillTerminate(_ notification: Notification) {
+        quitNow("Quit by macOS.")
     }
 
     private func quit() {
