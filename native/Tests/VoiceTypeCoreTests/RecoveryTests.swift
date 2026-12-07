@@ -22,8 +22,18 @@ struct RestartBackoffTests {
 
     @Test func saysWhatHappenedAndWhatToDo() {
         let recent = failures([500, 200, 100, 50, 10])
-        #expect(RestartBackoff.message(.giveUp, recent: recent) == "Stopped after 5 restarts in 30 min: Final model failed to load. Fix that, then choose Try Again.")
+        #expect(RestartBackoff.message(.giveUp, recent: recent, now: now) == "Stopped after 5 restarts in 30 min: Final model failed to load. Trying again in 22 min, or when the Mac wakes or unlocks.")
         #expect(RestartBackoff.message(.wait(seconds: 19.2), recent: failures([30, 10])) == "Restarted 2 times in 30 min; trying again in 20s. Last: Final model failed to load")
+    }
+
+    /// Giving up must not be for good: on 6 Dec 2026 the laptop mic hung while the lid was
+    /// shut, five restarts ran out in 40 min, and F12 stayed dead for 13 hours after.
+    @Test func afterStoppingItTriesAgainOnceTheFirstFailureLeavesTheWindow() {
+        // The oldest of these was 500 s ago, so it leaves the 30 min window in 1300 s.
+        #expect(RestartBackoff.retryAfterGivingUp(failures([500, 200, 100, 50, 10]), now: now) == 1300)
+        // Never sooner than every 10 min, so a fault that stays costs one try per 10 min.
+        #expect(RestartBackoff.retryAfterGivingUp(failures([1790, 200, 100, 50, 10]), now: now) == 600)
+        #expect(RestartBackoff.retryAfterGivingUp([], now: now) == 600)
     }
 
     @Test func theHistoryKeepsOnlyTheWindowAndClears() throws {

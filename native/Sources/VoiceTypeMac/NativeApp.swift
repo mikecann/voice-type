@@ -212,10 +212,28 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
         case .giveUp:
             // Up, holding the lock so a second copy doesn't start dictating, but without the
-            // tap, so F12 and Right Control work as normal keys until someone fixes it.
-            log(RestartBackoff.message(plan, recent: recent))
-            setAppState(("needs_attention", RestartBackoff.message(plan, recent: recent)))
+            // tap, so F12 and Right Control work as normal keys for now. One more try on a
+            // timer, a wake or an unlock; if that fails too, the next launch lands back here.
+            let message = RestartBackoff.message(plan, recent: recent)
+            log(message)
+            setAppState(("needs_attention", message))
+            let item = DispatchWorkItem { [weak self] in self?.retryAfterGivingUp("timer") }
+            backoff = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + RestartBackoff.retryAfterGivingUp(recent, now: Date()), execute: item)
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.retryAfterGivingUp("wake")
+            }
+            DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                self?.retryAfterGivingUp("unlock")
+            }
         }
+    }
+
+    /// One more try after giving up. A no-op once dictation has started.
+    private func retryAfterGivingUp(_ why: String) {
+        guard !dictationStarted else { return }
+        log("Trying again after stopping (\(why)).")
+        startDictation()
     }
 
     private func startDictation() {

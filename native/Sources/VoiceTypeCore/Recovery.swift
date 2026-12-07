@@ -61,13 +61,17 @@ public final class RestartHistory: @unchecked Sendable {
 /// the microphone dot for the readiness check and writing a thread dump each time. Now the
 /// first restart is immediate (a one-off hang after a wake recovers at once), later ones wait
 /// longer, and after five in half an hour the app stays up, says what went wrong, and leaves
-/// the keyboard alone until someone fixes it and chooses Try Again.
+/// the keyboard alone. It tries once more when the Mac wakes or unlocks (a mic that hung with
+/// the lid shut usually works once it's open) and on a slow timer, so it never stays off for
+/// good; Try Again in the menu forgets the history and starts at once.
 public enum RestartBackoff {
     public static let windowSeconds = 30 * 60.0
     /// Failures in the window before it stops trying.
     public static let maxFailures = 5
     /// Seconds to wait before starting, by failures so far in the window (0, 1, 2, 3, 4).
     public static let delays: [Double] = [0, 0, 30, 120, 300]
+    /// After giving up, the fewest seconds between tries on the timer.
+    public static let retryFloorSeconds = 10 * 60.0
     /// Thread dumps only for the first few failures in the window; the rest add nothing.
     public static let dumpThreadsUpTo = 2
 
@@ -86,8 +90,15 @@ public enum RestartBackoff {
         return remaining > 0 ? .wait(seconds: remaining) : .startNow
     }
 
+    /// After giving up, when to try once more by itself: once the oldest failure leaves the
+    /// window, but never sooner than `retryFloorSeconds`.
+    public static func retryAfterGivingUp(_ recent: [RestartHistory.Entry], now: Date) -> Double {
+        guard let first = recent.first else { return retryFloorSeconds }
+        return max(windowSeconds - (now.timeIntervalSince1970 - first.at), retryFloorSeconds)
+    }
+
     /// What the menu and the status file say while waiting or after giving up.
-    public static func message(_ plan: Plan, recent: [RestartHistory.Entry]) -> String {
+    public static func message(_ plan: Plan, recent: [RestartHistory.Entry], now: Date = Date()) -> String {
         let last = recent.last?.reason ?? "unknown"
         let count = recent.count
         switch plan {
@@ -95,7 +106,8 @@ public enum RestartBackoff {
         case let .wait(seconds):
             return "Restarted \(count) times in \(Int(windowSeconds / 60)) min; trying again in \(Int(seconds.rounded(.up)))s. Last: \(last)"
         case .giveUp:
-            return "Stopped after \(count) restarts in \(Int(windowSeconds / 60)) min: \(last). Fix that, then choose Try Again."
+            let minutes = Int((retryAfterGivingUp(recent, now: now) / 60).rounded(.up))
+            return "Stopped after \(count) restarts in \(Int(windowSeconds / 60)) min: \(last). Trying again in \(minutes) min, or when the Mac wakes or unlocks."
         }
     }
 }
