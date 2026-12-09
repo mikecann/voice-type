@@ -201,16 +201,78 @@ struct ReadinessTests {
         #expect(MicrophoneReadiness.initialMessage(preferred: "") == "Checking the default microphone...")
     }
 
-    @Test func countsDownWhileWaitingForTheYeti() {
+    // 9 December 2026: away from the desk, every start and wake held dictation back for the
+    // Yeti's whole 30 s, 31 times in one log, and it never turned up in any of them.
+    @Test func aPreferredMicrophoneThatIsNotConnectedGoesStraightToTheDefault() {
         let clock = ManualExecutor()
-        let catalog = FakeCatalog([laptop], default: laptop)
+        let probe = FakeProbe(catalog: FakeCatalog([laptop], default: laptop))
         var reports: [String] = []
-        let readiness = MicrophoneReadiness(probe: FakeProbe(catalog: catalog), now: { clock.now }, sleep: { clock.sleep($0) }, log: { _ in })
+        var logs: [String] = []
+        let readiness = MicrophoneReadiness(probe: probe, now: { clock.now }, sleep: { clock.sleep($0) }, log: { logs.append($0) })
+        let outcome = readiness.run(preferred: "Yeti Stereo Microphone", report: { reports.append($0) }, cancelled: { false })
+        #expect(outcome == .ready(ReadinessOutcome(selection: .systemDefault, device: laptop, preferredWasMissing: true)))
+        #expect(clock.now == 0)
+        #expect(reports == ["Checking for Yeti Stereo Microphone..."])
+        #expect(probe.probed == [.named("Yeti Stereo Microphone"), .systemDefault])
+        #expect(logs == [
+            "Preferred microphone 'Yeti Stereo Microphone' isn't connected; using the system default microphone until it is.",
+            "Microphone ready: 'MacBook Pro Microphone'.",
+        ])
+    }
+
+    @Test func countsDownWhileTheYetiIsThereButGivesNoAudio() {
+        let clock = ManualExecutor()
+        let probe = FakeProbe(catalog: FakeCatalog([laptop, yeti], default: laptop))
+        probe.silentDevices = [yeti.name]
+        var reports: [String] = []
+        let readiness = MicrophoneReadiness(probe: probe, now: { clock.now }, sleep: { clock.sleep($0) }, log: { _ in })
         let outcome = readiness.run(preferred: "Yeti Stereo Microphone", report: { reports.append($0) }, cancelled: { false })
         #expect(outcome == .ready(ReadinessOutcome(selection: .systemDefault, device: laptop)))
+        #expect(clock.now == 30)
         #expect(reports.first == "Checking for Yeti Stereo Microphone...")
         #expect(reports[1] == "Waiting for Yeti Stereo Microphone... (30s)")
         #expect(reports.last == "Waiting for Yeti Stereo Microphone... (1s)")
+    }
+
+    @Test func theYetiIsPickedUpIfItTurnsUpWhileTheDefaultGivesNoAudio() {
+        let clock = ManualExecutor()
+        let catalog = FakeCatalog([laptop], default: laptop)
+        let probe = FakeProbe(catalog: catalog)
+        probe.silentDevices = [laptop.name]
+        var reports: [String] = []
+        let readiness = MicrophoneReadiness(probe: probe, now: { clock.now }, sleep: {
+            clock.sleep($0)
+            // Well past the 30 s a silent Yeti gets: one that isn't connected is always looked for.
+            if clock.now == 40 { catalog.devices.append(self.yeti) }
+        }, log: { _ in })
+        let outcome = readiness.run(preferred: "Yeti Stereo Microphone", report: { reports.append($0) }, cancelled: { false })
+        #expect(outcome == .ready(ReadinessOutcome(selection: .named("Yeti Stereo Microphone"), device: yeti)))
+        #expect(clock.now == 40)
+        #expect(Set(reports.dropFirst()) == ["Waiting for the default microphone..."])
+    }
+
+    @Test func aYetiThatGoesMissingMidCountdownStopsTheWait() {
+        let clock = ManualExecutor()
+        let catalog = FakeCatalog([laptop, yeti], default: laptop)
+        let probe = FakeProbe(catalog: catalog)
+        probe.silentDevices = [yeti.name]
+        let readiness = MicrophoneReadiness(probe: probe, now: { clock.now }, sleep: {
+            clock.sleep($0)
+            if clock.now == 5 { catalog.devices.removeAll { $0 == self.yeti } }
+        }, log: { _ in })
+        let outcome = readiness.run(preferred: "Yeti Stereo Microphone", report: { _ in }, cancelled: { false })
+        #expect(outcome == .ready(ReadinessOutcome(selection: .systemDefault, device: laptop, preferredWasMissing: true)))
+        #expect(clock.now == 5)
+    }
+
+    @Test func aDeadDefaultStillGivesUpWhenThePreferredMicrophoneIsNotConnected() {
+        let clock = ManualExecutor()
+        let probe = FakeProbe(catalog: FakeCatalog([laptop], default: laptop))
+        probe.silentDevices = [laptop.name]
+        let readiness = MicrophoneReadiness(probe: probe, now: { clock.now }, sleep: { clock.sleep($0) }, log: { _ in })
+        let result = readiness.run(preferred: "Yeti Stereo Microphone", giveUpAfter: ReadinessTiming.deadMicrophoneSeconds, report: { _ in }, cancelled: { false })
+        #expect(result == .gaveUp("MacBook Pro Microphone: digital silence"))
+        #expect(clock.now == 45)
     }
 
     @Test func stopsWhenCancelled() {

@@ -43,13 +43,16 @@ struct DictationControllerStartupTests {
         #expect(h.logs.contains { $0.contains("isn't valid JSON") })
     }
 
-    @Test func waitsThirtySecondsForTheYetiThenUsesTheDefault() throws {
-        let h = try ControllerHarness(devices: [InputDevice(id: 1, name: "MacBook Pro Microphone")])
+    @Test func waitsThirtySecondsForASilentYetiThenUsesTheDefault() throws {
+        let h = try ControllerHarness()
+        h.probe.silentDevices = ["Yeti Stereo Microphone"]
         h.startAndBecomeReady()
         #expect(h.phase == .idle)
         #expect(h.probe.probed.first == .named("Yeti Stereo Microphone"))
         #expect(h.probe.probed.last == .systemDefault)
-        #expect(h.probe.probed.count == 31)
+        // The Yeti every second for 30 s, once more to find its time is up, then the default.
+        #expect(h.probe.probed.count == 32)
+        #expect(h.executor.now == 30)
         #expect(h.logs.contains("Preferred microphone 'Yeti Stereo Microphone' was not ready after 30s; trying the system default microphone."))
         #expect(h.recorder.currentSelection == .systemDefault)
     }
@@ -554,6 +557,42 @@ struct DictationControllerSystemTests {
         h.executor.drain()
         #expect(h.recorder.currentSelection == .named("Yeti Stereo Microphone"))
         #expect(h.phase == .idle)
+    }
+
+    @Test func startingWithoutTheYetiIsReadyOnTheDefaultStraightAway() throws {
+        let h = try ControllerHarness(devices: [InputDevice(id: 1, name: "MacBook Pro Microphone")])
+        h.startAndBecomeReady()
+        #expect(h.phase == .idle)
+        #expect(h.executor.now < 1)
+        #expect(h.recorder.currentSelection == .systemDefault)
+        #expect(!h.logs.contains { $0.contains("will not accept dictation yet") })
+    }
+
+    // A device change that lands while a check is running is ignored, so a Yeti that shows up
+    // between its lookup and the end of the check (it's slow to appear after a wake) would
+    // otherwise be left unused until the next device change.
+    @Test func aYetiThatTurnsUpDuringTheCheckIsCheckedBeforeReady() throws {
+        let h = try ControllerHarness(devices: [InputDevice(id: 1, name: "MacBook Pro Microphone")])
+        h.probe.whileProbing = { [unowned h] in
+            guard h.probe.probed.count == 2 else { return }
+            h.catalog.devices.append(InputDevice(id: 2, name: "Yeti Stereo Microphone"))
+            h.controller.audioDevicesChanged()
+        }
+        h.startAndBecomeReady()
+        #expect(h.phase == .idle)
+        #expect(h.recorder.currentSelection == .named("Yeti Stereo Microphone"))
+        #expect(h.logs.contains("Preferred microphone 'Yeti Stereo Microphone' turned up during the check; checking it."))
+    }
+
+    @Test func twoYetisDoNotKeepTheCheckGoingRound() throws {
+        let h = try ControllerHarness(devices: [
+            InputDevice(id: 1, name: "MacBook Pro Microphone"),
+            InputDevice(id: 2, name: "Yeti Stereo Microphone"), InputDevice(id: 3, name: "Yeti Stereo Microphone"),
+        ])
+        h.startAndBecomeReady()
+        #expect(h.phase == .idle)
+        #expect(h.recorder.currentSelection == .systemDefault)
+        #expect(h.probe.probed.count == 2)
     }
 
     @Test func deviceChangesDuringADictationWaitForIt() throws {

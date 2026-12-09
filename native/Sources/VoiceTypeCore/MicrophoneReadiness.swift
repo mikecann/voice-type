@@ -3,10 +3,15 @@ import Foundation
 /// The check that has to pass before Voice Type takes a dictation, ported from the readiness
 /// loop in voice-type.py's hotkey_worker and microphone_readiness.py.
 ///
-/// The preferred microphone (the Yeti) gets 30 seconds to turn up, since after a wake it can
-/// take that long to enumerate, and only then does the system default get a go. Whichever
+/// The preferred microphone (the Yeti) goes first. If it isn't connected, the system default
+/// is used straight away, and the Yeti is picked up when it appears. If it's there but gives
+/// no audio, it gets 30 seconds to come good before the system default gets a go. Whichever
 /// one it is gets a 0.35 s probe, which has to deliver real samples: after a wake Core Audio
 /// can open a device that only ever delivers zeros, and dictating into that loses the words.
+///
+/// Python waited the 30 seconds for a Yeti that wasn't connected too, in case it was slow to
+/// appear after a wake. Away from the desk that held every start and wake back for the full
+/// 30 seconds (31 times in the log on 9 December 2026, and the Yeti turned up in none).
 public enum ReadinessTiming {
     public static let preferredWaitSeconds = 30.0
     public static let probeSeconds = 0.35
@@ -50,6 +55,9 @@ public struct ReadinessOutcome: Equatable, Sendable {
     /// system default, looked up again at each key-down.
     public var selection: MicrophoneSelection
     public var device: InputDevice
+    /// The system default was chosen because the preferred microphone wasn't connected. It
+    /// may have appeared since, so whoever takes this result looks once more.
+    public var preferredWasMissing = false
 }
 
 public enum ReadinessResult: Equatable, Sendable {
@@ -75,7 +83,8 @@ public final class MicrophoneReadiness: @unchecked Sendable {
         self.log = log
     }
 
-    /// The preferred microphone during its grace period, then the system default.
+    /// The preferred microphone while it's within its grace period, then the system default.
+    /// `elapsed` is how long it has been there without giving audio.
     public static func candidate(preferred: String, elapsed: Double, wait: Double = ReadinessTiming.preferredWaitSeconds) -> String? {
         let name = PythonText.strip(preferred)
         return !name.isEmpty && elapsed < wait ? name : nil
@@ -86,6 +95,30 @@ public final class MicrophoneReadiness: @unchecked Sendable {
         return name.isEmpty ? "Checking the default microphone..." : "Checking for \(name)..."
     }
 
+    private enum Attempt {
+        case ready(ProbeResult)
+        case hung(String)
+        /// Not connected. Plugging it in is the fix, so it never counts as dead.
+        case missing(String)
+        /// There, but it gave nothing usable or Core Audio wouldn't open it.
+        case dead(String)
+    }
+
+    private func attempt(_ selection: MicrophoneSelection) -> Attempt {
+        do {
+            let result = try probe.probe(selection, seconds: ReadinessTiming.probeSeconds)
+            return result.ready ? .ready(result) : .dead("\(result.device.name): \(result.reason)")
+        } catch let hang as CoreAudioHang {
+            return .hung(hang.localizedDescription)
+        } catch let missing as MicrophoneUnavailable {
+            return .missing(missing.localizedDescription)
+        } catch {
+            // The device is there but Core Audio won't open it, which Python's
+            // audio_recovery also took as needing a fresh process.
+            return .dead(error.localizedDescription)
+        }
+    }
+
     /// Blocks until a microphone passes, reporting status messages as it goes, or `cancelled`
     /// turns true. With `giveUpAfter`, a microphone that's present but keeps failing its probe
     /// for that long ends the wait (`gaveUp`); with nil it waits as long as it takes, as
@@ -93,38 +126,67 @@ public final class MicrophoneReadiness: @unchecked Sendable {
     /// the fix, not a restart.
     public func run(preferred: String, giveUpAfter: Double? = nil, report: (String) -> Void, cancelled: () -> Bool) -> ReadinessResult {
         let name = PythonText.strip(preferred)
-        let started = now()
         var lastFailure: String?
-        var fallbackAnnounced = false
+        var missingAnnounced = false
+        /// Since when the preferred microphone has been there without giving audio.
+        var preferredSilentSince: Double?
+        /// It had its grace period and stayed silent, so this run stops trying it.
+        var preferredGivenUp = false
         var deadSince: Double?
         report(Self.initialMessage(preferred: name))
         while !cancelled() {
-            let elapsed = now() - started
-            let candidate = Self.candidate(preferred: name, elapsed: elapsed)
-            if !name.isEmpty && candidate == nil && !fallbackAnnounced {
-                log("Preferred microphone '\(name)' was not ready after \(Int(ReadinessTiming.preferredWaitSeconds))s; trying the system default microphone.")
-                fallbackAnnounced = true
-            }
-            let selection: MicrophoneSelection = candidate.map { .named($0) } ?? .systemDefault
-            let failure: String
-            do {
-                let result = try probe.probe(selection, seconds: ReadinessTiming.probeSeconds)
-                if result.ready {
-                    log("Microphone ready: '\(result.device.name)'.")
-                    return .ready(ReadinessOutcome(selection: selection, device: result.device))
+            var selection = MicrophoneSelection.systemDefault
+            var result: Attempt?
+            var preferredMissing = false
+            var graceLeft: Double?
+            if !name.isEmpty && !preferredGivenUp {
+                selection = .named(name)
+                let preferredResult = attempt(selection)
+                switch preferredResult {
+                case .ready, .hung:
+                    result = preferredResult
+                case .missing:
+                    preferredMissing = true
+                    preferredSilentSince = nil
+                    if !missingAnnounced {
+                        log("Preferred microphone '\(name)' isn't connected; using the system default microphone until it is.")
+                        missingAnnounced = true
+                    }
+                case .dead:
+                    let since = preferredSilentSince ?? now()
+                    preferredSilentSince = since
+                    let silentFor = now() - since
+                    if Self.candidate(preferred: name, elapsed: silentFor) != nil {
+                        result = preferredResult
+                        graceLeft = ReadinessTiming.preferredWaitSeconds - silentFor
+                    } else {
+                        log("Preferred microphone '\(name)' was not ready after \(Int(ReadinessTiming.preferredWaitSeconds))s; trying the system default microphone.")
+                        preferredGivenUp = true
+                    }
                 }
-                failure = "\(result.device.name): \(result.reason)"
-                deadSince = deadSince ?? now()
-            } catch let hang as CoreAudioHang {
-                log("Microphone check: \(hang.localizedDescription); Voice Type will restart.")
-                return .coreAudioHung(hang.localizedDescription)
-            } catch let missing as MicrophoneUnavailable {
-                failure = missing.localizedDescription
+            }
+            let settled: Attempt
+            if let result {
+                settled = result
+            } else {
+                selection = .systemDefault
+                settled = attempt(selection)
+            }
+
+            let failure: String
+            switch settled {
+            case let .ready(probed):
+                log("Microphone ready: '\(probed.device.name)'.")
+                return .ready(ReadinessOutcome(selection: selection, device: probed.device,
+                                               preferredWasMissing: selection == .systemDefault && preferredMissing))
+            case let .hung(what):
+                log("Microphone check: \(what); Voice Type will restart.")
+                return .coreAudioHung(what)
+            case let .missing(what):
+                failure = what
                 deadSince = nil
-            } catch {
-                // The device is there but Core Audio won't open it, which Python's
-                // audio_recovery also took as needing a fresh process.
-                failure = error.localizedDescription
+            case let .dead(what):
+                failure = what
                 deadSince = deadSince ?? now()
             }
             if failure != lastFailure {
@@ -135,9 +197,8 @@ public final class MicrophoneReadiness: @unchecked Sendable {
                 log("Microphone still not delivering audio after \(Int(giveUpAfter))s (\(failure)).")
                 return .gaveUp(failure)
             }
-            if let candidate {
-                let remaining = max(1, Int(ReadinessTiming.preferredWaitSeconds - elapsed))
-                report("Waiting for \(candidate)... (\(remaining)s)")
+            if let graceLeft {
+                report("Waiting for \(name)... (\(max(1, Int(graceLeft)))s)")
             } else {
                 report("Waiting for the default microphone...")
             }

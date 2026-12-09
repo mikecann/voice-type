@@ -116,6 +116,8 @@ final class FakeProbe: MicrophoneProbing, @unchecked Sendable {
     let catalog: AudioDeviceCatalog
     /// How many probes deliver digital silence before the microphone comes good.
     var silentProbes = 0
+    /// Devices that are there but only ever deliver digital silence, by name.
+    var silentDevices: Set<String> = []
     /// Core Audio hangs starting the probe's stream.
     var hangs = false
     /// Runs in the middle of a probe, once it's decided whether this one hangs.
@@ -130,6 +132,9 @@ final class FakeProbe: MicrophoneProbing, @unchecked Sendable {
         let hangsThisTime = hangs
         whileProbing?()
         if hangsThisTime { throw CoreAudioHang("starting the probe") }
+        if silentDevices.contains(device.name) {
+            return ProbeResult(ready: false, device: device, reason: "digital silence")
+        }
         if silentProbes > 0 {
             silentProbes -= 1
             return ProbeResult(ready: false, device: device, reason: "digital silence")

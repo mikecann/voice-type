@@ -345,6 +345,16 @@ public final class DictationController: @unchecked Sendable {
         guard id == preparation, phase == .starting else { return }
         switch result {
         case let .ready(outcome):
+            let preferred = settings.microphoneName
+            if outcome.preferredWasMissing, (try? DeviceResolver.resolve(.named(preferred), in: ports.recorder.catalog)) != nil {
+                // It appeared between its lookup and now (it's slow to turn up after a wake),
+                // and the device change that said so was ignored because this check was
+                // running. Resolved the way the check does it, so two devices with its name,
+                // which the check counts as missing, can't send this round and round.
+                ports.log("Preferred microphone '\(preferred)' turned up during the check; checking it.")
+                beginPreparation(reason: "the preferred microphone came back", warmUp: warmUpPending)
+                return
+            }
             ports.recorder.select(outcome.selection)
             micReady = true
             checkPreparationDone()
