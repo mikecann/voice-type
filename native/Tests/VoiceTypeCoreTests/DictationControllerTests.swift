@@ -412,6 +412,50 @@ struct DictationControllerRecoveryTests {
         #expect(h.probe.probed.count == 2)
     }
 
+    /// 8 December 2026: a probe's start straddled a sleep and timed out, a second wake began
+    /// a new check, and the first check's hang was thrown away as out of date. No restart
+    /// came, and the abandoned stream's start landed late and held the microphone for hours.
+    @Test func aHangFoundByACheckThatAnotherWakeReplacedStillRestarts() throws {
+        let h = try ControllerHarness()
+        h.startAndBecomeReady()
+        h.probe.hangs = true
+        h.probe.whileProbing = {
+            // The second wake arrives while the first check's probe is stuck. Its own check
+            // then finds a microphone that works.
+            h.probe.whileProbing = nil
+            h.probe.hangs = false
+            h.controller.systemWoke()
+        }
+        h.controller.systemWoke()
+        h.executor.drain()
+        #expect(h.restarts.count == 1)
+        #expect(h.restarts.first?.hasPrefix("starting the probe hung inside Core Audio") == true)
+    }
+
+    @Test func aHangFoundWhileWaitingForTheModelStillRestarts() throws {
+        let checks = ManualExecutor()
+        let h = try ControllerHarness(readinessLane: checks)
+        h.transcriber.loadResult = .failure(ModelFileMissing(path: "/x/model.bin"))
+        h.probe.hangs = true
+        h.startAndBecomeReady()
+        #expect(h.phase == .needsModel)
+        #expect(h.restarts.isEmpty)
+        checks.drain()
+        h.executor.drain()
+        #expect(h.restarts.count == 1)
+        #expect(h.restarts.first?.hasPrefix("starting the probe hung inside Core Audio") == true)
+    }
+
+    @Test func aCloseThatHangsAtAWakeRestartsBeforeCheckingTheMicrophone() throws {
+        let h = try ControllerHarness()
+        h.startAndBecomeReady()
+        h.coreAudioHangs = true
+        h.controller.systemWoke()
+        #expect(h.restarts == ["Core Audio hung closing the microphone stream (after wake); restarting with a fresh process"])
+        h.executor.drain()
+        #expect(h.probe.probed.count == 1)
+    }
+
     @Test func aMicrophoneThatStaysSilentAfterAWakeRestartsAfter45Seconds() throws {
         let h = try ControllerHarness()
         h.startAndBecomeReady()

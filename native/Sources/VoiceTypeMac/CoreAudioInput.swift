@@ -243,6 +243,14 @@ final class CoreAudioInputStream: AudioInputStream, @unchecked Sendable {
             reportedError = false
         }
         try check(AudioOutputUnitStart(unit), "AudioOutputUnitStart")
+        // Whoever asked for this start may have stopped waiting and abandoned the stream
+        // meanwhile (a start that straddles a sleep does that). Nothing else will ever stop
+        // it, so the microphone goes off again here, on the thread that has just come back
+        // from Core Audio. If this stop hangs, it only holds up this throwaway thread.
+        if abandoned.load(ordering: .relaxed) {
+            AudioOutputUnitStop(unit)
+            throw CoreAudioHang("Starting an abandoned stream")
+        }
         let timer = DispatchSource.makeTimerSource(queue: drainQueue)
         timer.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10), leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in self?.drain(final: false) }

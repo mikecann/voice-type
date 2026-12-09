@@ -260,6 +260,13 @@ public final class DictationController: @unchecked Sendable {
         // Closing everything means the next stream is opened from a fresh device lookup.
         ports.recorder.close()
         publish()
+        if ports.recorder.restartRequired {
+            // Now, not once a microphone has passed its check: with no microphone plugged in
+            // that never comes, and the check would open more streams in a process whose
+            // Core Audio has already hung.
+            ports.restartProcess("Core Audio hung closing the microphone stream (after \(reason)); restarting with a fresh process")
+            return
+        }
 
         if warmUpPending {
             let watchdog = ports.makeWatchdog("wake-warm-up", Deadlines.wakeWarmUp) { [ports] in
@@ -302,16 +309,32 @@ public final class DictationController: @unchecked Sendable {
     }
 
     private func readinessFinished(_ id: Int, _ result: ReadinessResult, reason: String) {
+        if case let .coreAudioHung(what) = result {
+            // Before the check below, because a hang counts even from a check that a later
+            // wake has replaced. Its stream was abandoned, and if the start it gave up on
+            // lands late the microphone stays on with nothing left to stop it. Only a fresh
+            // process ends that. (8 December 2026: an out of date hang was dropped here, and
+            // the microphone stayed on for hours.) Whatever the phase, too: without a model
+            // nothing else would restart it. A dictation in progress finishes first.
+            let why = "\(what) (after \(reason)); restarting with a fresh Core Audio"
+            switch phase {
+            case .starting, .idle, .needsModel:
+                ports.restartProcess(why)
+            case .recording, .finalising:
+                whenIdle("Restarting for a fresh Core Audio") { [ports] in ports.restartProcess(why) }
+            case .stopping:
+                break
+            }
+            return
+        }
         guard id == preparation, phase == .starting else { return }
         switch result {
         case let .ready(outcome):
             ports.recorder.select(outcome.selection)
             micReady = true
             checkPreparationDone()
-        case .cancelled:
+        case .cancelled, .coreAudioHung:
             break
-        case let .coreAudioHung(what):
-            ports.restartProcess("\(what) (after \(reason)); restarting with a fresh Core Audio")
         case let .gaveUp(failure):
             ports.restartProcess("The microphone gave no audio for \(Int(ReadinessTiming.deadMicrophoneSeconds))s after \(reason) (\(failure)); restarting with a fresh Core Audio")
         }

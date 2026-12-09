@@ -118,6 +118,8 @@ final class FakeProbe: MicrophoneProbing, @unchecked Sendable {
     var silentProbes = 0
     /// Core Audio hangs starting the probe's stream.
     var hangs = false
+    /// Runs in the middle of a probe, once it's decided whether this one hangs.
+    var whileProbing: (() -> Void)?
     private(set) var probed: [MicrophoneSelection] = []
 
     init(catalog: AudioDeviceCatalog) { self.catalog = catalog }
@@ -125,7 +127,9 @@ final class FakeProbe: MicrophoneProbing, @unchecked Sendable {
     func probe(_ selection: MicrophoneSelection, seconds: Double) throws -> ProbeResult {
         probed.append(selection)
         let device = try DeviceResolver.resolve(selection, in: catalog)
-        if hangs { throw CoreAudioHang("starting the probe") }
+        let hangsThisTime = hangs
+        whileProbing?()
+        if hangsThisTime { throw CoreAudioHang("starting the probe") }
         if silentProbes > 0 {
             silentProbes -= 1
             return ProbeResult(ready: false, device: device, reason: "digital silence")
