@@ -208,6 +208,23 @@ struct RecoveryTests {
         #expect(h.recordingEntries().first?["status"]?.stringValue == "completed")
     }
 
+    /// A hang means the process has to go now, but as the exit that was asked for:
+    /// restarting over a Quit that's waiting would bring the app straight back.
+    @Test func aMicrophoneHangDuringRecoveryTakesTheQuitThatWasWaiting() throws {
+        let lane = ManualExecutor()
+        let h = try ControllerHarness(finaliseLane: lane, recovery: true, beforeStart: { RecoveryTests.leavePartial(speech(2), in: $0) })
+        h.startAndBecomeReady()
+        var quit = false
+        h.controller.whenIdle("Quitting") { quit = true }
+        #expect(!quit)
+        h.probe.hangs = true
+        h.controller.systemWoke()
+        h.executor.drain()
+        #expect(quit)
+        #expect(h.restarts.isEmpty)
+        #expect(h.phase == .stopping)
+    }
+
     @Test func aPartialFileIsKeptWhenItCantBeSaved() throws {
         let dir = try temporaryDirectory("recovery")
         defer { try? FileManager.default.removeItem(at: dir) }

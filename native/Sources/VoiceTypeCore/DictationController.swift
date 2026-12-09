@@ -319,9 +319,24 @@ public final class DictationController: @unchecked Sendable {
             let why = "\(what) (after \(reason)); restarting with a fresh Core Audio"
             switch phase {
             case .starting, .idle, .needsModel:
-                ports.restartProcess(why)
+                if let waiting = pendingIdleAction {
+                    // Quit or a restart was already asked for and is waiting on a dictation
+                    // being recovered. That exit gets rid of the abandoned stream just as
+                    // well, so it goes now: restarting over a Quit would bring the app back.
+                    pendingIdleAction = nil
+                    ports.log("\(what) (after \(reason)); \(waiting.label.lowercased()) now rather than once the dictation being recovered is done.")
+                    cancelReadiness?.set()
+                    phase = .stopping
+                    publish()
+                    waiting.work()
+                } else {
+                    ports.restartProcess(why)
+                }
             case .recording, .finalising:
-                whenIdle("Restarting for a fresh Core Audio") { [ports] in ports.restartProcess(why) }
+                // An exit that's already waiting for this dictation does the job too.
+                if pendingIdleAction == nil {
+                    whenIdle("Restarting for a fresh Core Audio") { [ports] in ports.restartProcess(why) }
+                }
             case .stopping:
                 break
             }
