@@ -151,6 +151,12 @@ public final class MicrophoneReadiness: @unchecked Sendable {
             var result: Attempt?
             var preferredMissing = false
             var graceLeft: Double?
+            if let since = preferredSilentSince, !preferredGivenUp, Self.candidate(preferred: name, elapsed: now() - since) == nil {
+                // Before opening it again, not after: one more probe of a microphone that's
+                // had its time could hang and restart the app with the default never tried.
+                log("Preferred microphone '\(name)' was not ready after \(Int(ReadinessTiming.preferredWaitSeconds))s; trying the system default microphone.")
+                preferredGivenUp = true
+            }
             if !name.isEmpty && !preferredGivenUp {
                 selection = .named(name)
                 let preferredResult = attempt(selection)
@@ -174,14 +180,8 @@ public final class MicrophoneReadiness: @unchecked Sendable {
                 case .dead:
                     let since = preferredSilentSince ?? now()
                     preferredSilentSince = since
-                    let silentFor = now() - since
-                    if Self.candidate(preferred: name, elapsed: silentFor) != nil {
-                        result = preferredResult
-                        graceLeft = ReadinessTiming.preferredWaitSeconds - silentFor
-                    } else {
-                        log("Preferred microphone '\(name)' was not ready after \(Int(ReadinessTiming.preferredWaitSeconds))s; trying the system default microphone.")
-                        preferredGivenUp = true
-                    }
+                    result = preferredResult
+                    graceLeft = ReadinessTiming.preferredWaitSeconds - (now() - since)
                 }
             }
             let settled: Attempt

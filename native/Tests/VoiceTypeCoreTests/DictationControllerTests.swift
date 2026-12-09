@@ -50,8 +50,8 @@ struct DictationControllerStartupTests {
         #expect(h.phase == .idle)
         #expect(h.probe.probed.first == .named("Yeti Stereo Microphone"))
         #expect(h.probe.probed.last == .systemDefault)
-        // The Yeti every second for 30 s, once more to find its time is up, then the default.
-        #expect(h.probe.probed.count == 32)
+        // The Yeti every second for 30 s, then the default, without opening the Yeti again.
+        #expect(h.probe.probed.count == 31)
         #expect(h.executor.now == 30)
         #expect(h.logs.contains("Preferred microphone 'Yeti Stereo Microphone' was not ready after 30s; trying the system default microphone."))
         #expect(h.recorder.currentSelection == .systemDefault)
@@ -616,6 +616,17 @@ struct DictationControllerSystemTests {
         h.executor.drain()
         #expect(h.probe.probed.count == 2)
         #expect(h.phase == .idle)
+    }
+
+    @Test func aSecondYetiOfTheSameNameMovesToTheDefaultBeforeTheNextDictation() throws {
+        let h = try ControllerHarness()
+        h.startAndBecomeReady()
+        #expect(h.recorder.currentSelection == .named("Yeti Stereo Microphone"))
+        h.catalog.devices.append(InputDevice(id: 9, name: "Yeti Stereo Microphone"))
+        h.controller.audioDevicesChanged()
+        h.executor.drain()
+        #expect(h.phase == .idle)
+        #expect(h.recorder.currentSelection == .systemDefault)
     }
 
     @Test func deviceChangesDuringADictationWaitForIt() throws {

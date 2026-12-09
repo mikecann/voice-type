@@ -744,16 +744,15 @@ public final class DictationController: @unchecked Sendable {
         case .finalising:
             pendingDeviceCheck = true
         case .idle:
-            let names = ports.recorder.catalog.inputDevices().map(\.name)
-            func present(_ name: String) -> Bool { names.contains { $0.caseInsensitiveCompare(name) == .orderedSame } }
+            // Connected the way the check and the recorder mean it: there, and the only
+            // device of that name. Two of them can't be opened, so that counts as gone.
+            func connected(_ name: String) -> Bool { (try? DeviceResolver.resolve(.named(name), in: ports.recorder.catalog)) != nil }
             let preferred = settings.microphoneName
             switch ports.recorder.currentSelection {
-            case let .named(name) where !present(name):
+            case let .named(name) where !connected(name):
                 ports.log("Input '\(name)' went away; checking the microphone again.")
                 beginPreparation(reason: "the microphone went away", warmUp: false)
-            // Resolved the way the check does it: with two devices of that name the check
-            // counts it as missing, so it isn't "back" and there's nothing to check.
-            case .systemDefault where !preferred.isEmpty && (try? DeviceResolver.resolve(.named(preferred), in: ports.recorder.catalog)) != nil:
+            case .systemDefault where !preferred.isEmpty && connected(preferred):
                 ports.log("Preferred microphone '\(preferred)' is back; checking it.")
                 beginPreparation(reason: "the preferred microphone came back", warmUp: false)
             default:
