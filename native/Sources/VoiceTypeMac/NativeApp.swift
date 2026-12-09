@@ -332,7 +332,8 @@ public final class NativeApp: NSObject, NSApplicationDelegate {
         self.archive = archive
         self.recovery = recovery
         let finaliser = Finaliser(transcriber: worker, pill: pill, paster: paster, archive: archive, history: history, log: log, now: uptime)
-        let readiness = MicrophoneReadiness(probe: CoreAudioProbe(catalog: catalog), now: uptime, sleep: { Thread.sleep(forTimeInterval: $0) }, log: log)
+        let readiness = MicrophoneReadiness(probe: CoreAudioProbe(catalog: catalog), now: uptime, sleep: { Thread.sleep(forTimeInterval: $0) }, log: log,
+                                            screenInUse: { ScreenPresence.isInUse() })
         let ports = DictationController.Ports(
             recorder: recorder, transcriber: worker, readiness: readiness, pill: pill, finaliser: finaliser,
             frontmostApp: {

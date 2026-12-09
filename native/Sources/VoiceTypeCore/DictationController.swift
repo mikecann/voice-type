@@ -154,6 +154,9 @@ public final class DictationController: @unchecked Sendable {
     private var warmUpPending = false
     private var preparation = 0
     private var cancelReadiness: AbortFlag?
+    /// The last check chose the system default because the preferred microphone wasn't
+    /// connected, so it's looked for once more before the app says it's ready.
+    private var standingInForMissingPreferred = false
     private var lastReadinessProgress = 0.0
     private var loadWatchdog: OperationWatchdog?
     private var finalWatchdog: OperationWatchdog?
@@ -250,6 +253,7 @@ public final class DictationController: @unchecked Sendable {
         cancelReadiness = cancel
         phase = .starting
         micReady = false
+        standingInForMissingPreferred = false
         lastReadinessProgress = ports.now()
         warmUpPending = warmUp && modelReady
         useSettings(ports.loadSettings())
@@ -345,17 +349,8 @@ public final class DictationController: @unchecked Sendable {
         guard id == preparation, phase == .starting else { return }
         switch result {
         case let .ready(outcome):
-            let preferred = settings.microphoneName
-            if outcome.preferredWasMissing, (try? DeviceResolver.resolve(.named(preferred), in: ports.recorder.catalog)) != nil {
-                // It appeared between its lookup and now (it's slow to turn up after a wake),
-                // and the device change that said so was ignored because this check was
-                // running. Resolved the way the check does it, so two devices with its name,
-                // which the check counts as missing, can't send this round and round.
-                ports.log("Preferred microphone '\(preferred)' turned up during the check; checking it.")
-                beginPreparation(reason: "the preferred microphone came back", warmUp: warmUpPending)
-                return
-            }
             ports.recorder.select(outcome.selection)
+            standingInForMissingPreferred = outcome.preferredWasMissing
             micReady = true
             checkPreparationDone()
         case .cancelled, .coreAudioHung:
@@ -388,6 +383,18 @@ public final class DictationController: @unchecked Sendable {
             return
         }
         guard !warmUpPending else { return }
+        let preferred = settings.microphoneName
+        if standingInForMissingPreferred, (try? DeviceResolver.resolve(.named(preferred), in: ports.recorder.catalog)) != nil {
+            // It appeared while this was still getting ready (it's slow to turn up after a
+            // wake), and a device change that lands during that is ignored, so nothing else
+            // would switch to it. Looked for here rather than when the check ends, because
+            // the model load or warm-up can outlast the check. Resolved the way the check
+            // does it, so two devices with its name, which the check counts as missing,
+            // can't send this round and round.
+            ports.log("Preferred microphone '\(preferred)' turned up during the check; checking it.")
+            beginPreparation(reason: "the preferred microphone came back", warmUp: false)
+            return
+        }
         if ports.recorder.restartRequired {
             // Closing the old stream hung inside Core Audio, so this process can't open another.
             ports.restartProcess("Core Audio hung while reconnecting the microphone; restarting with a fresh process")
@@ -744,7 +751,9 @@ public final class DictationController: @unchecked Sendable {
             case let .named(name) where !present(name):
                 ports.log("Input '\(name)' went away; checking the microphone again.")
                 beginPreparation(reason: "the microphone went away", warmUp: false)
-            case .systemDefault where !preferred.isEmpty && present(preferred):
+            // Resolved the way the check does it: with two devices of that name the check
+            // counts it as missing, so it isn't "back" and there's nothing to check.
+            case .systemDefault where !preferred.isEmpty && (try? DeviceResolver.resolve(.named(preferred), in: ports.recorder.catalog)) != nil:
                 ports.log("Preferred microphone '\(preferred)' is back; checking it.")
                 beginPreparation(reason: "the preferred microphone came back", warmUp: false)
             default:

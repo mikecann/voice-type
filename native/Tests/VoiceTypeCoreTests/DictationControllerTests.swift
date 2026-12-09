@@ -584,6 +584,24 @@ struct DictationControllerSystemTests {
         #expect(h.logs.contains("Preferred microphone 'Yeti Stereo Microphone' turned up during the check; checking it."))
     }
 
+    // After a wake the check is done in under a second, but the warm-up pass can still be
+    // running when the Yeti appears.
+    @Test func aYetiThatTurnsUpDuringTheWarmUpIsCheckedBeforeReady() throws {
+        let warmUps = ManualExecutor()
+        let h = try ControllerHarness(devices: [InputDevice(id: 1, name: "MacBook Pro Microphone")], finaliseLane: warmUps)
+        h.startAndBecomeReady()
+        h.controller.systemWoke()
+        h.executor.drain()
+        #expect(h.phase == .starting)
+        #expect(h.recorder.currentSelection == .systemDefault)
+        h.catalog.devices.append(InputDevice(id: 2, name: "Yeti Stereo Microphone"))
+        h.controller.audioDevicesChanged()
+        warmUps.drain()
+        h.executor.drain()
+        #expect(h.phase == .idle)
+        #expect(h.recorder.currentSelection == .named("Yeti Stereo Microphone"))
+    }
+
     @Test func twoYetisDoNotKeepTheCheckGoingRound() throws {
         let h = try ControllerHarness(devices: [
             InputDevice(id: 1, name: "MacBook Pro Microphone"),
@@ -593,6 +611,11 @@ struct DictationControllerSystemTests {
         #expect(h.phase == .idle)
         #expect(h.recorder.currentSelection == .systemDefault)
         #expect(h.probe.probed.count == 2)
+        // Nor does some other device coming or going start a check for a Yeti that's "back".
+        h.controller.audioDevicesChanged()
+        h.executor.drain()
+        #expect(h.probe.probed.count == 2)
+        #expect(h.phase == .idle)
     }
 
     @Test func deviceChangesDuringADictationWaitForIt() throws {
