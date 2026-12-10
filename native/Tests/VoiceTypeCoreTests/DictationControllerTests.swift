@@ -568,6 +568,58 @@ struct DictationControllerSystemTests {
         #expect(!h.logs.contains { $0.contains("will not accept dictation yet") })
     }
 
+    // The lid-shut wakes: nothing opens the laptop's microphone until someone's at the screen.
+    @Test func aWakeWithTheScreenOffLeavesTheDefaultAloneUntilItIsBack() throws {
+        let h = try ControllerHarness(devices: [InputDevice(id: 1, name: "MacBook Pro Microphone")])
+        h.startAndBecomeReady()
+        let before = h.probe.probed.count
+        let wokeAt = h.executor.now
+        h.screenInUse = { [unowned h] in h.executor.now - wokeAt >= 300 }
+        h.controller.systemWoke()
+        h.executor.drain()
+        #expect(h.phase == .idle)
+        #expect(h.executor.now - wokeAt == 300)
+        #expect(h.probe.probed.dropFirst(before).filter { $0 == .systemDefault }.count == 1)
+        #expect(h.restarts.isEmpty)
+        #expect(h.logs.contains("The screen is off or locked; leaving the system default microphone alone until it isn't."))
+    }
+
+    @Test func aKeyPressDuringTheCheckEndsTheWaitForTheScreen() throws {
+        let h = try ControllerHarness(devices: [InputDevice(id: 1, name: "MacBook Pro Microphone")])
+        var asked = 0
+        h.screenInUse = { [unowned h] in
+            asked += 1
+            if asked == 5 { h.controller.hotkeyChanged(down: true) }
+            return false
+        }
+        h.startAndBecomeReady()
+        #expect(h.phase == .idle)
+        #expect(asked == 5)
+        #expect(h.executor.now == 4)
+        #expect(h.recorder.currentSelection == .systemDefault)
+    }
+
+    // A press during one check says nothing about the next one: by then the lid may be shut.
+    @Test func aKeyPressDoesNotCarryOverToTheNextCheck() throws {
+        let h = try ControllerHarness(devices: [InputDevice(id: 1, name: "MacBook Pro Microphone")])
+        var asked = 0
+        h.screenInUse = { [unowned h] in
+            asked += 1
+            if asked == 2 { h.controller.hotkeyChanged(down: true) }
+            return false
+        }
+        h.startAndBecomeReady()
+        h.release()
+        #expect(h.phase == .idle)
+        let before = h.probe.probed.count
+        let wokeAt = h.executor.now
+        h.screenInUse = { [unowned h] in h.executor.now - wokeAt >= 60 }
+        h.controller.systemWoke()
+        h.executor.drain()
+        #expect(h.executor.now - wokeAt == 60)
+        #expect(h.probe.probed.dropFirst(before).filter { $0 == .systemDefault }.count == 1)
+    }
+
     // A device change that lands while a check is running is ignored, so a Yeti that shows up
     // between its lookup and the end of the check (it's slow to appear after a wake) would
     // otherwise be left unused until the next device change.

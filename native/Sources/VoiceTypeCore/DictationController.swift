@@ -157,6 +157,8 @@ public final class DictationController: @unchecked Sendable {
     /// The last check chose the system default because the preferred microphone wasn't
     /// connected, so it's looked for once more before the app says it's ready.
     private var standingInForMissingPreferred = false
+    /// Set by a press of the dictation key while the microphone check is running.
+    private var keyPressedThisCheck: AbortFlag?
     private var lastReadinessProgress = 0.0
     private var loadWatchdog: OperationWatchdog?
     private var finalWatchdog: OperationWatchdog?
@@ -251,6 +253,8 @@ public final class DictationController: @unchecked Sendable {
         cancelReadiness?.set()
         let cancel = AbortFlag()
         cancelReadiness = cancel
+        let pressed = AbortFlag()
+        keyPressedThisCheck = pressed
         phase = .starting
         micReady = false
         standingInForMissingPreferred = false
@@ -298,7 +302,7 @@ public final class DictationController: @unchecked Sendable {
             let result = readiness.run(preferred: preferred, giveUpAfter: giveUpAfter, report: { text in
                 guard let self else { return }
                 self.ports.queue.run { self.readinessReport(id, text) }
-            }, cancelled: { cancel.isSet })
+            }, cancelled: { cancel.isSet }, keyPressed: { pressed.isSet })
             guard let self else { return }
             self.ports.queue.run { self.readinessFinished(id, result, reason: reason) }
         }
@@ -431,6 +435,9 @@ public final class DictationController: @unchecked Sendable {
                     noticeRevealed = true
                     ports.pill.showProcessing(message)
                 }
+                // Someone's there, whatever the screen says, so the check stops holding the
+                // system default microphone back.
+                keyPressedThisCheck?.set()
             case .idle:
                 if enabled { startRecording() }
             case .finalising:

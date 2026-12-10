@@ -275,6 +275,9 @@ final class ControllerHarness: @unchecked Sendable {
     private(set) var watchdogs: [(name: String, timeout: Double, fire: () -> Void)] = []
     var frontmost: TargetApp? = TargetApp(pid: 42, name: "T3 Code")
     var coreAudioHangs = false
+    /// A display is on and the screen is unlocked. Asked by the microphone check each time
+    /// it's about to open the system default.
+    var screenInUse: () -> Bool = { true }
     var wall = Date(timeIntervalSince1970: 1_792_548_000)
     var recorder: Recorder!
     var controller: DictationController!
@@ -307,7 +310,8 @@ final class ControllerHarness: @unchecked Sendable {
             return true
         })
         let executor = self.executor
-        let readiness = MicrophoneReadiness(probe: probe, now: { executor.now }, sleep: { executor.sleep($0) }, log: log)
+        let readiness = MicrophoneReadiness(probe: probe, now: { executor.now }, sleep: { executor.sleep($0) }, log: log,
+                                            screenInUse: { [unowned self] in self.screenInUse() })
         let finaliser = Finaliser(transcriber: transcriber, pill: pill, paster: paster, archive: archive, history: history,
                                   log: log, now: { executor.now })
         let ports = DictationController.Ports(

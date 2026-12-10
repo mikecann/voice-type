@@ -14,11 +14,14 @@ import Foundation
 /// appear after a wake. Away from the desk that held every start and wake back for the full
 /// 30 seconds (31 times in the log on 9 December 2026, and the Yeti turned up in none).
 ///
-/// With the screen off or locked the 30 seconds stays, though nobody sees it. A Mac with its
-/// lid shut wakes every quarter of an hour or so for a few seconds, and the laptop's
+/// With the screen off or locked the system default isn't opened at all, however long that
+/// lasts. A Mac with its lid shut wakes every quarter of an hour or so, and the laptop's
 /// microphone then gives no samples or hangs Core Audio (6 and 8 December 2026), which costs
-/// a restart each time. Most of those wakes are over before the 30 seconds is, so the wait
-/// keeps the check away from that microphone until someone's there to use it.
+/// a restart each time. Until 10 December 2026 the check only held off for 30 seconds, which
+/// most of those wakes are shorter than, but not all: two in one evening ran the full 30
+/// seconds and went on to open it. Nobody can dictate then anyway, and the default is tried
+/// within a second of the screen coming back. A press of the dictation key ends the wait
+/// too, in case the screen is ever read wrongly.
 public enum ReadinessTiming {
     public static let preferredWaitSeconds = 30.0
     public static let probeSeconds = 0.35
@@ -83,6 +86,7 @@ public final class MicrophoneReadiness: @unchecked Sendable {
     private let sleep: (Double) -> Void
     private let log: (String) -> Void
     /// A display is on and the screen isn't locked, so someone could be waiting to dictate.
+    /// While it's false the system default microphone is left alone.
     private let screenInUse: () -> Bool
 
     public init(probe: MicrophoneProbing, now: @escaping () -> Double, sleep: @escaping (Double) -> Void, log: @escaping (String) -> Void,
@@ -135,11 +139,16 @@ public final class MicrophoneReadiness: @unchecked Sendable {
     /// for that long ends the wait (`gaveUp`); with nil it waits as long as it takes, as
     /// Python's startup did. A missing microphone never counts towards it: plugging it in is
     /// the fix, not a restart.
-    public func run(preferred: String, giveUpAfter: Double? = nil, report: (String) -> Void, cancelled: () -> Bool) -> ReadinessResult {
+    ///
+    /// `keyPressed` says the dictation key has been pressed during this check. That counts as
+    /// someone being there whatever the screen says, so a wrong reading of the screen can
+    /// hold dictation back only until the first press.
+    public func run(preferred: String, giveUpAfter: Double? = nil, report: (String) -> Void, cancelled: () -> Bool,
+                    keyPressed: () -> Bool = { false }) -> ReadinessResult {
         let name = PythonText.strip(preferred)
-        let started = now()
         var lastFailure: String?
         var missingAnnounced = false
+        var holdAnnounced = false
         /// Since when the preferred microphone has been there without giving audio.
         var preferredSilentSince: Double?
         /// It had its grace period and stayed silent, so this run stops trying it.
@@ -165,18 +174,7 @@ public final class MicrophoneReadiness: @unchecked Sendable {
                     result = preferredResult
                 case .missing:
                     preferredSilentSince = nil
-                    let waited = now() - started
-                    if !screenInUse() && Self.candidate(preferred: name, elapsed: waited) != nil {
-                        // Nobody's there to dictate, so the default is left alone for now.
-                        result = preferredResult
-                        graceLeft = ReadinessTiming.preferredWaitSeconds - waited
-                    } else {
-                        preferredMissing = true
-                        if !missingAnnounced {
-                            log("Preferred microphone '\(name)' isn't connected; using the system default microphone until it is.")
-                            missingAnnounced = true
-                        }
-                    }
+                    preferredMissing = true
                 case .dead:
                     let since = preferredSilentSince ?? now()
                     preferredSilentSince = since
@@ -191,6 +189,25 @@ public final class MicrophoneReadiness: @unchecked Sendable {
                 // A check that was cancelled while it looked for the preferred microphone
                 // opens nothing more: a hang in a probe nobody wants would still restart the app.
                 if selection != .systemDefault && cancelled() { return .cancelled }
+                if !screenInUse() && !keyPressed() {
+                    // Nobody's there to dictate, so the default isn't opened. Nothing is
+                    // failing meanwhile either: whatever the preferred microphone did before
+                    // this mustn't count against the default once it does get its go.
+                    deadSince = nil
+                    lastFailure = nil
+                    if !holdAnnounced {
+                        log("The screen is off or locked; leaving the system default microphone alone until it isn't.")
+                        holdAnnounced = true
+                    }
+                    report("Waiting for the screen to be unlocked...")
+                    sleep(ReadinessTiming.retrySeconds)
+                    continue
+                }
+                holdAnnounced = false
+                if preferredMissing && !missingAnnounced {
+                    log("Preferred microphone '\(name)' isn't connected; using the system default microphone until it is.")
+                    missingAnnounced = true
+                }
                 selection = .systemDefault
                 settled = attempt(selection)
             }
