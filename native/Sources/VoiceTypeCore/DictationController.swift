@@ -666,6 +666,14 @@ public final class DictationController: @unchecked Sendable {
             ports.restartProcess("Core Audio capture needs recovery; relaunching before another microphone stream is opened")
             return
         }
+        if outcome.flatline, pendingIdleAction != nil, !recovering {
+            // A restart or Quit was asked for during the dictation. Its exit gets a fresh
+            // microphone just as well, and the check below can wait a long time: with the
+            // screen locked it leaves the system default alone until someone's back.
+            publish()
+            runPendingIdleWork()
+            return
+        }
         if outcome.flatline {
             // The pill already says the microphone is being reconnected, so the readiness
             // messages that follow stay on screen until it's back.

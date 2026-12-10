@@ -21,7 +21,8 @@ import Foundation
 /// most of those wakes are shorter than, but not all: two in one evening ran the full 30
 /// seconds and went on to open it. Nobody can dictate then anyway, and the default is tried
 /// within a second of the screen coming back. A press of the dictation key ends the wait
-/// too, in case the screen is ever read wrongly.
+/// too, in case the screen is ever read wrongly. Only the system default is held back: a
+/// microphone chosen by name is still looked for, and checked if it's there.
 public enum ReadinessTiming {
     public static let preferredWaitSeconds = 30.0
     public static let probeSeconds = 0.35
@@ -110,6 +111,10 @@ public final class MicrophoneReadiness: @unchecked Sendable {
         return name.isEmpty ? "Checking the default microphone..." : "Checking for \(name)..."
     }
 
+    /// Shown while the system default microphone is being left alone because nobody's at the
+    /// screen. `restart` looks for it, to tell this wait from a start that's stuck.
+    public static let waitingForScreenMessage = "Waiting for the screen to be unlocked..."
+
     private enum Attempt {
         case ready(ProbeResult)
         case hung(String)
@@ -140,15 +145,18 @@ public final class MicrophoneReadiness: @unchecked Sendable {
     /// Python's startup did. A missing microphone never counts towards it: plugging it in is
     /// the fix, not a restart.
     ///
-    /// `keyPressed` says the dictation key has been pressed during this check. That counts as
-    /// someone being there whatever the screen says, so a wrong reading of the screen can
-    /// hold dictation back only until the first press.
+    /// `keyPressed` says the dictation key has been pressed during this check. Until the
+    /// screen has been seen in use, that counts as someone being there whatever the screen
+    /// says, so a wrong reading of it can hold dictation back only until the first press.
+    /// Once the screen has been seen in use its reading is taken as right, and a press from
+    /// before it was locked doesn't keep the default open afterwards.
     public func run(preferred: String, giveUpAfter: Double? = nil, report: (String) -> Void, cancelled: () -> Bool,
                     keyPressed: () -> Bool = { false }) -> ReadinessResult {
         let name = PythonText.strip(preferred)
         var lastFailure: String?
         var missingAnnounced = false
         var holdAnnounced = false
+        var screenSeenInUse = false
         /// Since when the preferred microphone has been there without giving audio.
         var preferredSilentSince: Double?
         /// It had its grace period and stayed silent, so this run stops trying it.
@@ -189,7 +197,9 @@ public final class MicrophoneReadiness: @unchecked Sendable {
                 // A check that was cancelled while it looked for the preferred microphone
                 // opens nothing more: a hang in a probe nobody wants would still restart the app.
                 if selection != .systemDefault && cancelled() { return .cancelled }
-                if !screenInUse() && !keyPressed() {
+                let inUse = screenInUse()
+                if inUse { screenSeenInUse = true }
+                if !inUse && (screenSeenInUse || !keyPressed()) {
                     // Nobody's there to dictate, so the default isn't opened. Nothing is
                     // failing meanwhile either: whatever the preferred microphone did before
                     // this mustn't count against the default once it does get its go.
@@ -199,7 +209,7 @@ public final class MicrophoneReadiness: @unchecked Sendable {
                         log("The screen is off or locked; leaving the system default microphone alone until it isn't.")
                         holdAnnounced = true
                     }
-                    report("Waiting for the screen to be unlocked...")
+                    report(Self.waitingForScreenMessage)
                     sleep(ReadinessTiming.retrySeconds)
                     continue
                 }

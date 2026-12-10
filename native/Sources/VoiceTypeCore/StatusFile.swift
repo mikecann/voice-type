@@ -90,6 +90,13 @@ public struct NativeStatus: Codable, Equatable, Sendable {
         state == "idle" && modelStatus == "ready" && hotkeyListener == "event-tap" && holdsLock
     }
 
+    /// Everything but the microphone is ready, and its check is leaving the system default
+    /// alone until the screen is on and unlocked. As far as a restart can get with nobody there.
+    public var isWaitingForScreen: Bool {
+        state == "starting" && message == MicrophoneReadiness.waitingForScreenMessage
+            && modelStatus == "ready" && hotkeyListener == "event-tap" && holdsLock
+    }
+
     /// Mid-dictation, so restarting has to wait.
     public var isBusy: Bool { state == "recording" || state == "finalising" || finalizeInFlight }
 

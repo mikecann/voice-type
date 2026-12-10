@@ -273,6 +273,20 @@ struct ReadinessTests {
         #expect(clock.now == 3)
     }
 
+    // The press is only there for a screen that reads as off when it isn't. Once it has read
+    // as on, a press from before it was locked mustn't keep the default open in the dark.
+    @Test func aPressFromBeforeTheScreenWasLockedDoesNotKeepTheDefaultOpen() {
+        let clock = ManualExecutor()
+        let probe = FakeProbe(catalog: FakeCatalog([laptop], default: laptop))
+        probe.silentDevices = [laptop.name]
+        let readiness = MicrophoneReadiness(probe: probe, now: { clock.now }, sleep: { clock.sleep($0) }, log: { _ in },
+                                            screenInUse: { clock.now < 10 })
+        let outcome = readiness.run(preferred: "", giveUpAfter: ReadinessTiming.deadMicrophoneSeconds, report: { _ in },
+                                    cancelled: { clock.now >= 200 }, keyPressed: { clock.now >= 5 })
+        #expect(outcome == .cancelled)
+        #expect(probe.probed.count == 10)
+    }
+
     // The Yeti's silence in the dark mustn't be held against the default: it would give up
     // and restart on the default's first failed probe after the screen came back.
     @Test func aSilentYetiInTheDarkDoesNotCountAgainstTheDefaultLater() {
@@ -1105,6 +1119,18 @@ struct NativeStatusTests {
         #expect(String(decoding: try Data(contentsOf: url), as: UTF8.self).contains("\"holds_python_lock\" : true"))
         status.holdsLock = false
         #expect(!status.isReady)
+    }
+
+    // A restart with the screen locked gets this far and no further, and that isn't a failure.
+    @Test func knowsWhenOnlyTheScreenIsHoldingItBack() {
+        var status = NativeStatus(pid: 77, state: "starting", modelStatus: "ready", hotkeyListener: "event-tap", holdsLock: true)
+        status.message = MicrophoneReadiness.waitingForScreenMessage
+        #expect(status.isWaitingForScreen && !status.isReady)
+        status.message = "Waiting for the default microphone..."
+        #expect(!status.isWaitingForScreen)
+        status.message = MicrophoneReadiness.waitingForScreenMessage
+        status.modelStatus = "loading"
+        #expect(!status.isWaitingForScreen)
     }
 
     @Test func readsAFileAnOlderBuildWrote() throws {

@@ -315,6 +315,23 @@ struct DictationControllerDictationTests {
         #expect(h.recordingEntries().first?["status"] == .string("finished_without_text"))
     }
 
+    // With the screen locked the check after a flatline waits for someone to come back, and
+    // a restart asked for during the dictation would wait with it.
+    @Test func aRestartAskedForDuringAFlatlineGoesAheadWithoutTheMicrophoneCheck() throws {
+        let h = try ControllerHarness()
+        h.startAndBecomeReady()
+        h.press()
+        h.executor.advance(1.2)
+        var restarted = false
+        h.controller.whenIdle("Restarting") { restarted = true }
+        h.screenInUse = { false }
+        h.release()
+        #expect(h.recordingEntries().first?["status"] == .string("flatline_capture"))
+        #expect(restarted)
+        #expect(h.phase == .stopping)
+        #expect(h.probe.probed.count == 1)
+    }
+
     @Test func aFlatlineReconnectsTheMicrophoneInsteadOfRestarting() throws {
         let h = try ControllerHarness()
         h.startAndBecomeReady()

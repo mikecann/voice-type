@@ -76,21 +76,27 @@ struct ServiceCommands {
             fail(error.localizedDescription, code: 1)
         }
         say("Waiting for Voice Type Native to be ready...")
-        if waitForReady(newerThan: old?.pid, timeout: 90) {
-            say("\(done) and ready (pid \(NativeStatus.read()?.pid ?? 0)).")
-        } else {
+        guard let status = waitForStart(newerThan: old?.pid, timeout: 90) else {
             say("It's running but isn't ready yet; `voice-type-native status` shows why.")
             exit(1)
         }
+        if status.isReady {
+            say("\(done) and ready (pid \(status.pid)).")
+        } else {
+            say("\(done) (pid \(status.pid)). The screen is off or locked, so it checks the microphone once it's back.")
+        }
     }
 
-    private func waitForReady(newerThan oldPID: Int32?, timeout: Double) -> Bool {
+    /// The new copy's status once it's ready, or as ready as it gets with nobody at the
+    /// screen. Nil if neither came in time.
+    private func waitForStart(newerThan oldPID: Int32?, timeout: Double) -> NativeStatus? {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let status = NativeStatus.read(), status.pid != oldPID, isNative(status.pid), status.isReady { return true }
+            if let status = NativeStatus.read(), status.pid != oldPID, isNative(status.pid),
+               status.isReady || status.isWaitingForScreen { return status }
             Thread.sleep(forTimeInterval: 0.25)
         }
-        return false
+        return nil
     }
 
     /// Prints the LaunchAgent for an installed app, for the build script.
